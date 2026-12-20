@@ -1,29 +1,13 @@
-# Expenseo – private installable expense tracker
+Expenseo — audited BDT/SAR loan update
 
-This is your Expenseo app package. The existing teal design with red and yellow accents and the selected logo are preserved.
+INSTALL / UPDATE
+This is a static web app (PWA), not an Android APK. Extract the ZIP and publish the contents of Expenseo-main at your existing Expenseo hosting location. Keep the same website origin and browser profile to access existing local data. Do not clear browser storage or uninstall the old app. Before updating, export an encrypted backup in Settings and keep a second copy separately. Test the update and restore using a separate browser profile or device before relying on it. GitHub repository files alone do not contain your personal browser data.
 
-## Included
-- `index.html` – the expense tracker
-- `manifest.webmanifest` – app name and install settings
-- `sw.js` – offline app-shell support
-- `icons/` – the app icons
+DATA
+The app stores data in IndexedDB on the device/browser, not in GitHub. No automatic cloud sync. People & Loans keeps BDT and SAR separate, and does not automatically change the SAR wallet, income, expenses or savings. Record a wallet movement separately if needed. Each loan has its own payment history. Export CSV is for viewing, not full restoration. Use Settings > Create private backup for a full encrypted backup; keep the password separately. Plain JSON backups are unencrypted.
 
-## Before installing on Android
-The package must be placed on an HTTPS website. The app files are ready, but they have not been published to a website yet. A free static host can be used; the hosting account must be created and authorized by you.
+RECOVERY
+Settings > Recover previous local save restores the immediately preceding committed local state (after confirmation). It is on the same device and is NOT a substitute for external backups. Restore private backup replaces current data after confirmation. Import and merge rejects conflicting record IDs instead of silently overwriting. Keep periodic encrypted backups in two independent locations; verify a restore on a separate profile. Browser data deletion, device loss, private browsing, storage eviction and lost passwords can cause permanent loss.
 
-## Install
-1. Open the hosted Expenseo address in Chrome on your Android phone.
-2. Open Chrome's menu.
-3. Tap **Install app** or **Add to Home screen**.
-4. Open Expenseo using its new home-screen icon.
-
-## Your data and privacy
-- Entries are stored on this phone in the browser's local database for the hosted website address.
-- The app does not automatically send your transactions to a cloud account or sync them to another phone.
-- In Settings, use **Create private backup** to create an encrypted `.pexpense` backup. Choose a password you can safely keep.
-- On another phone, open Expenseo at the same hosted address, choose **Restore private backup**, select the `.pexpense` file, and enter the same password.
-- If you lose the password, the encrypted backup cannot be opened. Keep both the backup file and password safe.
-- Also keep a backup before clearing browser data or changing the app's website address.
-
-## Important
-This is an installable PWA package, not a compiled Android APK. The package is prepared; HTTPS hosting and installation on your phone are the remaining steps.
+AUDIT NOTES
+Changes include serialized atomic IndexedDB writes, stale-tab conflict detection, visible storage failure warnings, previous-save recovery, backup validation, safer merge and independent currency calculations. A failed save requires exporting a backup and reloading; do not close the app before exporting. If two tabs conflict, back up both and reconcile manually. Automated JavaScript calculation/validation tests and syntax checks were run; a full real-device browser, offline, backup/restore and long-term durability test was not possible in the build environment. No software can guarantee zero bugs or 25-year storage. Test on your device before entering important data.

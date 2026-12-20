@@ -19,12 +19,12 @@ table{width:100%;border-collapse:collapse;font-size:13px}td,th{padding:7px 6px;b
 .br{display:grid;grid-template-columns:110px 1fr auto;gap:8px;align-items:center;margin:6px 0;font-size:13px}.br i{display:block;height:10px;border-radius:5px;min-width:0}.bl{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .w{background:#f59e0b22;border:1px solid #f59e0b;border-radius:10px;padding:10px;margin-bottom:12px}.mu{color:var(--mu)}
 @media print{nav,.np{display:none}body{background:#fff;color:#000}}
-</style></head><body><main id="m"></main><nav id="nv"></nav>
+</style></head><body><div id="storage-warning" class="w" hidden role="alert"></div><main id="m"></main><nav id="nv"></nav>
 <script>
 const EXP=['Food & Groceries','Rent','Electricity & Water','Transportation','Mobile & Internet','Shopping','Expenseos','Family Support','Healthcare','Entertainment','Education','Travel','Subscriptions','Debt & Loan Payments','Other Expenses'];
-let S={open:0,inc:['Monthly Salary','Bonus','Overtime','Extra Income','Other Income'],exp:[...EXP],tx:[],goals:[],budgets:{},target:0,theme:'',demo:false},db,warn=0,F={r:'all',t:'all',c:'',q:'',a:'',b:'',m:'',y:'',y2:''},ed=null,fm={t:'expense'};
-const $=s=>document.querySelector(s),TD=new Date().toISOString().slice(0,10),uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
-const P=v=>Math.round(parseFloat(v)*100)||0,f=n=>(n/100).toLocaleString('en',{minimumFractionDigits:2,maximumFractionDigits:2}),sar=n=>`<span class="${n<0?'neg':''}">${f(n)}</span> <small class=mu>SAR</small>`;
+let S={open:0,loans:[],inc:['Monthly Salary','Bonus','Overtime','Extra Income','Other Income'],exp:[...EXP],tx:[],goals:[],budgets:{},target:0,theme:'',demo:false},db,warn=0,F={r:'all',t:'all',c:'',q:'',a:'',b:'',m:'',y:'',y2:''},ed=null,fm={t:'expense'};
+const $=s=>document.querySelector(s),localDay=(d=new Date())=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`,TD=localDay(),uid=()=>crypto.randomUUID?crypto.randomUUID():Date.now().toString(36)+Math.random().toString(36).slice(2,12);
+const P=v=>{const s=String(v??'').trim();if(!/^-?\d+(\.\d{1,2})?$/.test(s))return 0;const n=Number(s);return Number.isFinite(n)&&Math.abs(n)<=10000000000?Math.round(n*100):0;},f=n=>(n/100).toLocaleString('en',{minimumFractionDigits:2,maximumFractionDigits:2}),sar=n=>`<span class="${n<0?'neg':''}">${f(n)}</span> <small class=mu>SAR</small>`;
 const e$=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const eff=t=>t.type=='income'||t.type=='sout'?t.amt:-t.amt;
 const bal=()=>S.open+S.tx.reduce((a,t)=>a+eff(t),0);
@@ -38,8 +38,46 @@ const catExp=(p,fn=t=>t.type=='expense')=>{const o={};S.tx.filter(t=>fn(t)&&t.da
 const bar=(l,v,mx,c='var(--ac)',x='')=>`<div class=br><span class=bl title="${e$(l)}">${e$(l)}</span><i style="width:${mx?Math.max(v/mx*100,v?1:0):0}%;background:${c}"></i><b>${f(v)}${x}</b></div>`;
 const bars=(a,c)=>{const mx=Math.max(0,...a.map(x=>x[1]));return a.length?a.map(x=>bar(x[0],x[1],mx,c)).join(''):'<p class=mu>No data.</p>'};
 const cols=d=>{const mx=Math.max(1,...d.flatMap(x=>[x.a,x.b])),w=100/d.length;return`<svg viewBox="0 0 100 50" style="width:100%;max-height:220px">${d.map((x,i)=>`<rect x="${i*w+w*.08}" y="${44-x.a/mx*38}" width="${w*.4}" height="${x.a/mx*38}" fill="var(--gr)"/><rect x="${i*w+w*.5}" y="${44-x.b/mx*38}" width="${w*.4}" height="${x.b/mx*38}" fill="var(--rd)"/><text x="${i*w+w/2}" y="49" font-size="${d.length>14?1.8:2.8}" text-anchor="middle" fill="var(--mu)">${x.l}</text>`).join('')}</svg><div class=k>Green: income. Red: expenses.</div>`};
-async function load(){try{db=await new Promise((r,j)=>{const q=indexedDB.open('ledger',1);q.onupgradeneeded=()=>q.result.createObjectStore('kv');q.onsuccess=()=>r(q.result);q.onerror=j});const g=db.transaction('kv').objectStore('kv').get('s');await new Promise(r=>{g.onsuccess=r;g.onerror=r});if(g.result)S=Object.assign(S,g.result);else seed()}catch(e){warn=1;seed()}}
-function save(){try{db.transaction('kv','readwrite').objectStore('kv').put(JSON.parse(JSON.stringify(S)),'s')}catch(e){warn=1}}
+// Atomic IndexedDB writes, serialized and guarded against stale tabs.
+let revision=0, storageReady=false, writeQueue=Promise.resolve(), storageFailure='', pendingWrites=0;
+function storageError(message){warn=1;storageFailure=message;const el=document.getElementById('storage-warning');if(el){el.hidden=false;el.textContent=message;} }
+function validDate(v){if(typeof v!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(v))return false;const d=new Date(v+'T12:00:00Z');return !isNaN(d)&&d.toISOString().slice(0,10)===v;}
+function validateData(d){
+ const fail=()=>{throw Error('Invalid or unsupported backup data.');};
+ const str=v=>typeof v==='string'&&v.length<=100000, id=v=>typeof v==='string'&&/^[a-zA-Z0-9_-]{1,120}$/.test(v), money=v=>Number.isSafeInteger(v)&&Math.abs(v)<=1000000000000;
+ if(!d||typeof d!=='object'||Object.keys(d).some(k=>['__proto__','constructor','prototype'].includes(k))||!Array.isArray(d.tx)||!Array.isArray(d.goals)||!Array.isArray(d.inc)||!Array.isArray(d.exp)||!money(d.open)||!money(d.target)||d.target<0||!d.budgets||typeof d.budgets!=='object'||Array.isArray(d.budgets))fail();
+ for(const list of [d.inc,d.exp])if(list.some(x=>!str(x)||['__proto__','constructor','prototype'].includes(x))||new Set(list).size!==list.length)fail();
+ for(const [k,v] of Object.entries(d.budgets))if(['__proto__','constructor','prototype'].includes(k)||!str(k)||!money(v)||v<0)fail();
+ const unique=(list)=>{if(list.some(x=>!x||!id(x.id))||new Set(list.map(x=>x.id)).size!==list.length)fail();};
+ unique(d.tx);unique(d.goals);
+ for(const g of d.goals)if(!str(g.name)||!money(g.target)||g.target<0)fail();
+ for(const t of d.tx){if(!['income','expense','sin','sout'].includes(t.type)||!money(t.amt)||t.amt<=0||!validDate(t.date)||!str(t.cat??'')||!str(t.desc??'')||!str(t.notes??''))fail();if(t.type[0]==='s'&&(!id(t.goal)||!d.goals.some(g=>g.id===t.goal)))fail();}
+ if(d.loans!==undefined&&!Array.isArray(d.loans))fail();unique(d.loans||[]);
+ for(const l of d.loans||[]){if(!str(l.person)||!l.person.trim()||!['BDT','SAR'].includes(l.currency)||!['receive','pay'].includes(l.direction)||!money(l.amt)||l.amt<=0||!validDate(l.date)||!str(l.note??'')||(l.dueDate&&(!validDate(l.dueDate)||l.dueDate<l.date))||!Array.isArray(l.payments))fail();unique(l.payments);let paid=0;for(const p of l.payments){if(!money(p.amt)||p.amt<=0||!validDate(p.date)||p.date<l.date||!str(p.note??''))fail();paid+=p.amt;}if(!Number.isSafeInteger(paid)||paid>l.amt)fail();}
+ return d;
+}
+async function load(){try{
+ db=await new Promise((r,j)=>{const q=indexedDB.open('ledger',1);q.onupgradeneeded=()=>q.result.createObjectStore('kv');q.onsuccess=()=>r(q.result);q.onerror=()=>j(q.error);q.onblocked=()=>j(Error('Database blocked'));});
+ db.onversionchange=()=>{db.close();storageReady=false;storageError('Database changed in another tab. Export a backup and reload.');};
+ const data=await new Promise((r,j)=>{const tx=db.transaction('kv','readonly'),st=tx.objectStore('kv'),a=st.get('s'),b=st.get('revision');tx.oncomplete=()=>r([a.result,b.result||0]);tx.onerror=()=>j(tx.error);tx.onabort=()=>j(tx.error);});
+ revision=data[1];if(data[0]!==undefined){validateData(data[0]);S=Object.assign(S,data[0]);}else seed();storageReady=true;
+ }catch(e){storageReady=false;storageError('Storage could not be loaded. Existing data was not overwritten. Do not enter new records; export any new data and reload.');}}
+function save(){
+ if(!storageReady){storageError('Not saved: storage unavailable. Export a backup before closing.');return Promise.resolve(false);}
+ let snapshot;try{snapshot=validateData(JSON.parse(JSON.stringify(S)));}catch(e){storageError('Not saved: invalid data. Export a backup and check your entries.');return Promise.resolve(false);}
+ pendingWrites++;
+ writeQueue=writeQueue.then(()=>new Promise(resolve=>{
+  if(!storageReady){resolve(false);return;}
+  try{const tx=db.transaction('kv','readwrite'),st=tx.objectStore('kv'),req=st.get('revision');let conflict=false;
+   req.onsuccess=()=>{if((req.result||0)!==revision){conflict=true;tx.abort();return;}const old=st.get('s');old.onsuccess=()=>{if(old.result!==undefined)st.put(old.result,'previous');st.put(snapshot,'s');st.put(revision+1,'revision');};};
+   tx.oncomplete=()=>{revision++;resolve(true);};
+   tx.onabort=tx.onerror=()=>{storageReady=false;storageError(conflict?'Another tab changed this data. Your latest changes are NOT saved. Export a backup, then reload and reconcile.':'Save failed. Your latest changes are NOT saved. Export a backup before closing.');resolve(false);};
+  }catch(e){storageReady=false;storageError('Save failed. Export a backup before closing.');resolve(false);}
+ })).finally(()=>{pendingWrites--;});return writeQueue;
+}
+window.addEventListener('beforeunload',e=>{if(pendingWrites||storageFailure){e.preventDefault();e.returnValue='';}});
+function setOpening(v){if(!/^-?\d+(\.\d{1,2})?$/.test(v)||Math.abs(Number(v))>10000000000){alert('Enter a valid opening balance (up to 2 decimals).');go();return;}S.open=P(v);save();go();}
+function setBudget(i,v){if(v!==''&&(!/^\d+(\.\d{1,2})?$/.test(v)||Number(v)>10000000000)){alert('Enter a valid nonnegative budget.');go();return;}S.budgets[S.exp[i]]=P(v);save();}
 function seed(){S.demo=false;S.open=0;S.tx=[];S.goals=[];S.target=0}
 const cats=t=>t=='income'?S.inc:t=='expense'?S.exp:S.goals.map(g=>g.name);
 function applyTheme(){S.theme?document.documentElement.setAttribute('data-theme',S.theme):document.documentElement.removeAttribute('data-theme')}
@@ -64,9 +102,9 @@ return`<h1>${ed?'Edit transaction':'Add transaction'}</h1>
 <div><label>Date</label><input id=fd type=date value="${fm.date||TD}"></div></div>
 <label>Description</label><input id=fe value="${e$(fm.desc)}"><label>Notes (optional)</label><input id=fn value="${e$(fm.notes)}">
 <div class=r style="margin-top:12px"><button onclick="submitTx()">${ed?'Save changes':'Submit'}</button>${ed?'<button class=s onclick="ed=null;fm={t:\'expense\'};go()">Cancel</button>':''}</div></div>`},
-hist(){let l=withRun(),n=new Date(),mon=new Date(n);mon.setDate(n.getDate()-((n.getDay()+6)%7));const wk=mon.toISOString().slice(0,10);
+hist(){let l=withRun(),n=new Date(),mon=new Date(n);mon.setDate(n.getDate()-((n.getDay()+6)%7));const wk=localDay(mon);
 l=l.filter(t=>(F.r=='all'||(F.r=='today'&&t.date==TD)||(F.r=='week'&&t.date>=wk)||(F.r=='month'&&t.date.startsWith(CM))||(F.r=='year'&&t.date.startsWith(TD.slice(0,4)))||(F.r=='custom'&&(!F.a||t.date>=F.a)&&(!F.b||t.date<=F.b)))&&(F.t=='all'||(F.t=='income'&&t.type=='income')||(F.t=='expense'&&t.type=='expense')||(F.t=='transfer'&&t.type[0]=='s'))&&(!F.c||t.cat==F.c)&&(!F.q||(t.desc+' '+t.cat+' '+t.notes).toLowerCase().includes(F.q.toLowerCase()))).reverse();
-const sel=(k,a)=>`<select onchange="F.${k}=this.value;go()">${a.map(x=>`<option value="${x[0]}" ${F[k]==x[0]?'selected':''}>${x[1]}</option>`).join('')}</select>`;
+const sel=(k,a)=>`<select onchange="F.${k}=this.value;go()">${a.map(x=>`<option value="${e$(x[0])}" ${F[k]==x[0]?'selected':''}>${e$(x[1])}</option>`).join('')}</select>`;
 return`<h1>History</h1><div class="c np"><div class=f><div><label>Search</label><input value="${e$(F.q)}" onchange="F.q=this.value;go()"></div><div><label>Period</label>${sel('r',[['all','All time'],['today','Today'],['week','This week'],['month','This month'],['year','This year'],['custom','Custom range']])}</div><div><label>Type</label>${sel('t',[['all','All'],['income','Income only'],['expense','Expenses only'],['transfer','Transfers']])}</div><div><label>Category</label>${sel('c',[['','All'],...[...S.inc,...S.exp].map(c=>[c,c])])}</div>${F.r=='custom'?`<div><label>From</label><input type=date value="${F.a}" onchange="F.a=this.value;go()"></div><div><label>To</label><input type=date value="${F.b}" onchange="F.b=this.value;go()"></div>`:''}</div></div><div class=c>${tbl(l,1)}</div>`},
 mon(){const m=F.m||CM,ti=inc(m),te=ex(m),ce=catExp(m),mx=ce[0]?ce[0][1]:0;
 const days=[...new Set(S.tx.filter(t=>t.date.startsWith(m)).map(t=>t.date))],dd=[];for(let i=1;i<=31;i++){const d=m+'-'+String(i).padStart(2,'0');if(i<29||new Date(d).getMonth()==+m.slice(5)-1)dd.push({l:i,a:0,b:sm(t=>t.type=='expense'&&t.date==d)})}
@@ -83,15 +121,185 @@ return`<h1>Lifetime</h1><div class=g><div class=c><div class=k>Total earned</div
 sav(){const mt=S.target,ms=sv(CM);
 return`<h1>Savings</h1><div class=g><div class=c><div class=k>Total saved</div><div class=v>${f(sv())}</div></div><div class=c><div class=k>Monthly target</div><div class=v>${f(mt)}</div><button class="s m" onclick="setTarget()">Change</button></div><div class=c><div class=k>Saved this month</div><div class=v>${f(ms)}</div><div class=k>${mt?Math.round(ms/mt*100)+'% of target':''}${inc(CM)?' | '+Math.round(ms/inc(CM)*100)+'% of income':''}</div></div></div>
 <div class=c><div class=r><h2 style="margin:0;flex:1">Goals</h2><button onclick="newGoal()">New goal</button></div>${S.goals.map(g=>{const b=gb(g.id),p=g.target?Math.min(100,b/g.target*100):0;return`<div style="margin-top:12px"><b>${e$(g.name)}</b> <span class=mu>${f(b)} / ${f(g.target)}</span><div style="background:var(--bg);border-radius:6px;height:10px;margin:4px 0"><div style="width:${p}%;background:var(--ac);height:10px;border-radius:6px"></div></div><button class="m" onclick="xfer('${g.id}','sin')">Add money</button> <button class="s m" onclick="xfer('${g.id}','sout')">Withdraw</button> <button class="d m" onclick="delGoal('${g.id}')">Delete</button></div>`}).join('')||'<p class=mu>No goals yet.</p>'}<p class=k>Transfers move money between wallet and savings. They are not income or expenses.</p></div>`},
-set(){const cl=(k,t)=>S[k].map((c,i)=>`<div class=r style="margin:4px 0"><span style="flex:1">${e$(c)}</span>${k=='exp'?`<input type=number placeholder="Budget" style="width:100px" value="${S.budgets[c]?S.budgets[c]/100:''}" onchange="S.budgets[S.exp[${i}]]=P(this.value);save()">`:''}<button class="s m" onclick="renCat('${k}',${i})">Rename</button><button class="d m" onclick="delCat('${k}',${i})">Delete</button></div>`).join('');
-return`<h1>Settings</h1><div class=c><label>Opening balance (SAR)</label><input type=number step=0.01 value="${S.open/100}" onchange="S.open=P(this.value);save();go()"><div class=r style="margin-top:10px"><button class=s onclick="S.theme=S.theme=='dark'?'light':'dark';applyTheme();save()">Toggle dark / light</button></div></div>
-<div class=c><h2>Backup and restore</h2><p class=k>Your entries stay on this phone. Create an encrypted backup regularly and save it in a safe place such as your private Google Drive. On a new phone, restore it using the same password.</p><div class=r><button onclick="encryptedBackup()">Create private backup</button><label class=s style="margin:0;padding:9px 12px;border:1px solid var(--bd);border-radius:8px;cursor:pointer;color:var(--tx)">Restore private backup<input type=file accept=.pexpense,.json hidden onchange="restoreEncrypted(this)"></label><button class=s onclick="dl(JSON.stringify(S,null,1),'personal-expense-backup-'+TD+'.json')">Plain JSON backup</button><button class=s onclick="csv(S.tx,'transactions.csv')">Export CSV (Excel)</button><label class=s style="margin:0;padding:9px 12px;border:1px solid var(--bd);border-radius:8px;cursor:pointer;color:var(--tx)">Restore JSON<input type=file accept=.json hidden onchange="imp(this,0)"></label><label class=s style="margin:0;padding:9px 12px;border:1px solid var(--bd);border-radius:8px;cursor:pointer;color:var(--tx)">Import and merge<input type=file accept=.json hidden onchange="imp(this,1)"></label></div><p class=k>Important: keep your password safe. If you forget it, the encrypted backup cannot be opened.</p></div>
+set(){const cl=(k,t)=>S[k].map((c,i)=>`<div class=r style="margin:4px 0"><span style="flex:1">${e$(c)}</span>${k=='exp'?`<input type=number placeholder="Budget" style="width:100px" value="${S.budgets[c]?S.budgets[c]/100:''}" onchange="setBudget(${i},this.value)">`:''}<button class="s m" onclick="renCat('${k}',${i})">Rename</button><button class="d m" onclick="delCat('${k}',${i})">Delete</button></div>`).join('');
+return`<h1>Settings</h1><div class=c><label>Opening balance (SAR)</label><input type=number step=0.01 value="${S.open/100}" onchange="setOpening(this.value)"><div class=r style="margin-top:10px"><button class=s onclick="S.theme=S.theme=='dark'?'light':'dark';applyTheme();save()">Toggle dark / light</button></div></div>
+<div class=c><h2>Backup and restore</h2><p class=k>Your entries stay on this phone. Create an encrypted backup regularly and save it in a safe place such as your private Google Drive. On a new phone, restore it using the same password.</p><div class=r><button onclick="encryptedBackup()">Create private backup</button><button class="s" onclick="recoverPrevious()">Recover previous local save</button><label class=s style="margin:0;padding:9px 12px;border:1px solid var(--bd);border-radius:8px;cursor:pointer;color:var(--tx)">Restore private backup<input type=file accept=.pexpense,.json hidden onchange="restoreEncrypted(this)"></label><button class=s onclick="dl(JSON.stringify(S,null,1),'personal-expense-backup-'+TD+'.json')">Plain JSON backup</button><button class=s onclick="csv(S.tx,'transactions.csv')">Export CSV (Excel)</button><label class=s style="margin:0;padding:9px 12px;border:1px solid var(--bd);border-radius:8px;cursor:pointer;color:var(--tx)">Restore JSON<input type=file accept=.json hidden onchange="imp(this,0)"></label><label class=s style="margin:0;padding:9px 12px;border:1px solid var(--bd);border-radius:8px;cursor:pointer;color:var(--tx)">Import and merge<input type=file accept=.json hidden onchange="imp(this,1)"></label></div><p class=k>Important: keep your password safe. If you forget it, the encrypted backup cannot be opened.</p></div>
 <div class=c><h2>Expense categories and monthly budgets</h2>${cl('exp')}<button class="s m" onclick="addCat('exp')">Add category</button></div><div class=c><h2>Income categories</h2>${cl('inc')}<button class="s m" onclick="addCat('inc')">Add category</button></div>
 <div class=c><button class=s onclick="tests()">Run calculation self-test</button> ${S.demo?'<button class=d onclick="rmDemo()">Remove demo data</button>':''}</div>`}};
-const NV=[['ov','Overview'],['add','Add'],['hist','History'],['mon','Monthly'],['yr','Yearly'],['life','Lifetime'],['sav','Savings'],['set','Settings']];
+/* People & Loans: separate BDT/SAR ledgers. These entries never affect wallet, income, expense, or savings totals. */
+let loanSearch = '', loanCurrencyFilter = 'all', loanStatusFilter = 'open';
+const loanMoney = (minor, currency) => (currency === 'BDT' ? '৳ ' : 'SAR ') + f(minor);
+const loanPaid = loan => (loan.payments || []).reduce((sum, payment) => sum + payment.amt, 0);
+const loanRemaining = loan => Math.max(0, loan.amt - loanPaid(loan));
+const loanDirectionLabel = direction => direction === 'receive' ? 'I will receive' : 'I will pay';
+const loanTotal = (currency, direction) => (S.loans || []).filter(loan => loan.currency === currency && loan.direction === direction).reduce((sum, loan) => sum + loanRemaining(loan), 0);
+const loanDateLabel = date => date ? e$(date) : '—';
+
+pages.people = function () {
+  S.loans ||= [];
+  const visible = S.loans.filter(loan => {
+    const matchesCurrency = loanCurrencyFilter === 'all' || loan.currency === loanCurrencyFilter;
+    const matchesStatus = loanStatusFilter === 'all' || (loanStatusFilter === 'open' ? loanRemaining(loan) > 0 : loanRemaining(loan) === 0);
+    const haystack = [loan.person, loan.note, loan.date, loan.dueDate, loan.currency].join(' ').toLowerCase();
+    return matchesCurrency && matchesStatus && (!loanSearch || haystack.includes(loanSearch.toLowerCase()));
+  });
+  const currencySummary = currency => `
+    <div class="c">
+      <h2>${currency === 'BDT' ? 'Bangladeshi Taka (BDT)' : 'Saudi Riyal (SAR)'}</h2>
+      <div class="g">
+        <div><div class="k">People owe me</div><div class="v pos">${loanMoney(loanTotal(currency, 'receive'), currency)}</div></div>
+        <div><div class="k">I owe people</div><div class="v neg">${loanMoney(loanTotal(currency, 'pay'), currency)}</div></div>
+      </div>
+      <div class="k">Net balance in ${currency} (kept separate)</div>
+      <div class="v">${loanMoney(loanTotal(currency, 'receive') - loanTotal(currency, 'pay'), currency)}</div>
+    </div>`;
+  const people = [...new Set(visible.map(loan => loan.person))].sort((a, b) => a.localeCompare(b));
+  const personCards = people.map(person => {
+    const entries = visible.filter(loan => loan.person === person).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+    const perCurrency = ['BDT', 'SAR'].filter(currency => entries.some(loan => loan.currency === currency)).map(currency => {
+      const currencyEntries = entries.filter(loan => loan.currency === currency);
+      const receive = currencyEntries.filter(loan => loan.direction === 'receive').reduce((sum, loan) => sum + loanRemaining(loan), 0);
+      const pay = currencyEntries.filter(loan => loan.direction === 'pay').reduce((sum, loan) => sum + loanRemaining(loan), 0);
+      const rows = currencyEntries.map(loan => {
+        const remaining = loanRemaining(loan), paid = loanPaid(loan), settled = remaining === 0;
+        const payments = (loan.payments || []).slice().sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+        return `<div style="border-top:1px solid var(--bd);padding:12px 0">
+          <div class="r"><b>${loanDirectionLabel(loan.direction)}</b><span class="k">${settled ? 'Settled' : 'Pending'}</span></div>
+          <div class="k">Created: ${loanDateLabel(loan.date)}${loan.dueDate ? ' · Due: ' + loanDateLabel(loan.dueDate) : ''}</div>
+          <div class="g" style="margin:8px 0">
+            <div><div class="k">Original</div><b>${loanMoney(loan.amt, currency)}</b></div>
+            <div><div class="k">Paid</div><b>${loanMoney(paid, currency)}</b></div>
+            <div><div class="k">Remaining</div><b class="${settled ? 'pos' : 'neg'}">${loanMoney(remaining, currency)}</b></div>
+          </div>
+          ${loan.note ? `<div class="k">Note: ${e$(loan.note)}</div>` : ''}
+          <div class="r" style="margin-top:8px">
+            <button class="m" onclick="loanAddPayment('${loan.id}')" ${settled ? 'disabled' : ''}>${loan.direction === 'receive' ? 'Record received' : 'Record payment'}</button>
+            <button class="s m" onclick="loanEdit('${loan.id}')">Edit</button>
+            <button class="d m" onclick="loanDelete('${loan.id}')">Delete</button>
+          </div>
+          ${payments.length ? `<details style="margin-top:8px"><summary class="k">Payment history (${payments.length})</summary>${payments.map(payment => `<div class="r" style="justify-content:space-between;border-top:1px solid var(--bd);padding:7px 0"><span class="k">${loanDateLabel(payment.date)} · ${loanMoney(payment.amt, currency)}${payment.note ? ' · ' + e$(payment.note) : ''}</span><button class="s m" onclick="loanRemovePayment('${loan.id}','${payment.id}')">Remove</button></div>`).join('')}</details>` : ''}
+        </div>`;
+      }).join('');
+      return `<div style="margin-top:10px"><h2>${currency} ledger</h2><div class="k">To receive: <b class="pos">${loanMoney(receive, currency)}</b> · To pay: <b class="neg">${loanMoney(pay, currency)}</b></div>${rows}</div>`;
+    }).join('');
+    return `<div class="c"><h2>${e$(person)}</h2>${perCurrency}</div>`;
+  }).join('');
+  return `<h1>People & Loans</h1>
+    <p class="k">Independent BDT and SAR ledgers. These balances never mix with each other or with your Expenseo wallet, income, expenses, or savings.</p>
+    <div class="r"><button onclick="loanAdd()">+ New entry</button><button class="s" onclick="loanExportCSV()">Export CSV</button></div>
+    <div class="g" style="margin-top:12px">${currencySummary('BDT')}${currencySummary('SAR')}</div>
+    <div class="c"><h2>Find records</h2><div class="f">
+      <div><label>Search person / note</label><input value="${e$(loanSearch)}" onchange="loanSearch=this.value;go()"></div>
+      <div><label>Currency</label><select onchange="loanCurrencyFilter=this.value;go()"><option value="all" ${loanCurrencyFilter === 'all' ? 'selected' : ''}>BDT + SAR (separate)</option><option value="BDT" ${loanCurrencyFilter === 'BDT' ? 'selected' : ''}>BDT only</option><option value="SAR" ${loanCurrencyFilter === 'SAR' ? 'selected' : ''}>SAR only</option></select></div>
+      <div><label>Status</label><select onchange="loanStatusFilter=this.value;go()"><option value="open" ${loanStatusFilter === 'open' ? 'selected' : ''}>Pending only</option><option value="settled" ${loanStatusFilter === 'settled' ? 'selected' : ''}>Settled only</option><option value="all" ${loanStatusFilter === 'all' ? 'selected' : ''}>All records</option></select></div>
+    </div></div>
+    <h2>Individual person ledgers</h2>
+    ${personCards || '<div class="c"><p class="mu">No matching records. Tap “New entry” to add the first person.</p></div>'}`;
+};
+
+function loanDialog(title, fields, initial = {}) {
+  return new Promise(resolve => {
+    const wrap = document.createElement('div');
+    wrap.style.cssText = 'position:fixed;inset:0;background:#0009;display:flex;align-items:center;justify-content:center;z-index:120;padding:14px';
+    const field = (key, label, type = 'text', extra = '') => `<label for="loan-${key}">${label}</label><input id="loan-${key}" type="${type}" ${extra} value="${e$(initial[key] ?? '')}">`;
+    wrap.innerHTML = `<div class="c" style="width:100%;max-width:440px;max-height:90vh;overflow:auto;margin:0">
+      <h2>${title}</h2>
+      ${field('person', 'Person name', 'text', 'maxlength="80" autocomplete="off"')}
+      <label for="loan-direction">Direction</label><select id="loan-direction"><option value="receive" ${initial.direction === 'receive' ? 'selected' : ''}>I will receive (they owe me)</option><option value="pay" ${initial.direction === 'pay' ? 'selected' : ''}>I will pay (I owe them)</option></select>
+      <label for="loan-currency">Currency</label><select id="loan-currency"><option value="BDT" ${initial.currency !== 'SAR' ? 'selected' : ''}>BDT — Bangladeshi Taka</option><option value="SAR" ${initial.currency === 'SAR' ? 'selected' : ''}>SAR — Saudi Riyal</option></select>
+      ${field('amount', 'Amount', 'number', 'min="0.01" step="0.01" inputmode="decimal"')}
+      ${field('date', 'Transaction date', 'date')}
+      ${field('due', 'Due date (optional)', 'date')}
+      ${field('note', 'Note (optional)', 'text', 'maxlength="240"')}
+      <p class="k">BDT and SAR are stored separately. No exchange-rate conversion is applied.</p>
+      <p id="loan-error" class="neg"></p>
+      <div class="r"><button id="loan-save">Save</button><button class="s" id="loan-cancel">Cancel</button></div>
+    </div>`;
+    document.body.appendChild(wrap);
+    wrap.querySelector('#loan-cancel').onclick = () => { wrap.remove(); resolve(null); };
+    wrap.querySelector('#loan-save').onclick = () => {
+      const value = id => wrap.querySelector('#loan-' + id).value.trim();
+      const person = value('person'), raw = value('amount'), date = value('date');
+      if (!person) { wrap.querySelector('#loan-error').textContent = 'Enter a person name.'; return; }
+      if (!/^\d+(\.\d{1,2})?$/.test(raw) || !Number.isSafeInteger(P(raw)) || P(raw) <= 0) { wrap.querySelector('#loan-error').textContent = 'Enter a positive amount with up to 2 decimal places.'; return; }
+      if (!validDate(date)) { wrap.querySelector('#loan-error').textContent = 'Select the transaction date.'; return; }
+      const dueDate = value('due');
+      if (dueDate && dueDate < date) { wrap.querySelector('#loan-error').textContent = 'Due date cannot be earlier than transaction date.'; return; }
+      resolve({ person, direction: value('direction'), currency: value('currency'), amt: P(raw), date, dueDate, note: value('note') });
+      wrap.remove();
+    };
+  });
+}
+
+async function loanAdd() {
+  S.loans ||= [];
+  const entry = await loanDialog('Add money record', ['person','direction','currency','amount','date','due','note'], { currency: 'SAR', date: TD });
+  if (!entry) return;
+  S.loans.push({ id: uid(), ...entry, payments: [] });
+  save(); go();
+}
+async function loanEdit(id) {
+  const loan = S.loans.find(item => item.id === id);
+  if (!loan) return;
+  const entry = await loanDialog('Edit money record', ['person','direction','currency','amount','date','due','note'], {
+    person: loan.person, direction: loan.direction, currency: loan.currency,
+    amount: (loan.amt / 100).toFixed(2), date: loan.date, due: loan.dueDate || '', note: loan.note || ''
+  });
+  if (!entry) return;
+  const paid = loanPaid(loan);
+  if (entry.amt < paid) return alert('The original amount cannot be lower than payments already recorded.');
+  if ((loan.payments||[]).some(p=>p.date<entry.date)) return alert('Record date cannot be after an existing payment.');
+  if (paid > 0 && (entry.direction !== loan.direction || entry.currency !== loan.currency)) return alert('Currency or direction cannot change after payments have been recorded. Keep this entry, or remove its payments first.');
+  Object.assign(loan, entry); save(); go();
+}
+async function loanAddPayment(id) {
+  const loan = S.loans.find(item => item.id === id);
+  if (!loan) return;
+  const remaining = loanRemaining(loan);
+  if (remaining <= 0) return;
+  const wrap = document.createElement('div');
+  wrap.style.cssText = 'position:fixed;inset:0;background:#0009;display:flex;align-items:center;justify-content:center;z-index:120;padding:14px';
+  wrap.innerHTML = `<div class="c" style="width:100%;max-width:420px;margin:0"><h2>Record ${loan.direction === 'receive' ? 'money received' : 'payment made'}</h2><p class="k">Remaining: <b>${loanMoney(remaining, loan.currency)}</b></p><label>Amount (${loan.currency})</label><input id="loan-pay-amount" type="number" min="0.01" step="0.01" value="${(remaining / 100).toFixed(2)}"><label>Date</label><input id="loan-pay-date" type="date" value="${TD}"><label>Note (optional)</label><input id="loan-pay-note" maxlength="180"><p id="loan-pay-error" class="neg"></p><div class="r"><button id="loan-pay-save">Save payment</button><button class="s" id="loan-pay-cancel">Cancel</button></div></div>`;
+  document.body.appendChild(wrap);
+  wrap.querySelector('#loan-pay-cancel').onclick = () => wrap.remove();
+  wrap.querySelector('#loan-pay-save').onclick = () => {
+    const raw = wrap.querySelector('#loan-pay-amount').value.trim();
+    if (!/^\d+(\.\d{1,2})?$/.test(raw) || !Number.isSafeInteger(P(raw)) || P(raw) <= 0) { wrap.querySelector('#loan-pay-error').textContent = 'Enter a valid amount with up to 2 decimal places.'; return; }
+    const amount = P(raw);
+    if (amount > loanRemaining(loan)) { wrap.querySelector('#loan-pay-error').textContent = 'Payment cannot be more than the remaining balance.'; return; }
+    const date = wrap.querySelector('#loan-pay-date').value;
+    if (!validDate(date) || date < loan.date) { wrap.querySelector('#loan-pay-error').textContent = 'Select a payment date on or after the record date.'; return; }
+    loan.payments ||= [];
+    loan.payments.push({ id: uid(), amt: amount, date, note: wrap.querySelector('#loan-pay-note').value.trim() });
+    wrap.remove(); save(); go();
+  };
+}
+async function loanRemovePayment(loanId, paymentId) {
+  if (!await dlg('Remove this payment? The outstanding balance will increase again.', { ok: 'Remove' })) return;
+  const loan = S.loans.find(item => item.id === loanId);
+  if (!loan) return;
+  loan.payments = (loan.payments || []).filter(payment => payment.id !== paymentId);
+  save(); go();
+}
+async function loanDelete(id) {
+  if (!await dlg('Delete this record and its payment history?', { ok: 'Delete' })) return;
+  S.loans = (S.loans || []).filter(item => item.id !== id);
+  save(); go();
+}
+function loanExportCSV() {
+  const quote = value => '"' + csvSafe(value).replace(/"/g, '""') + '"';
+  const rows = [['Record type','Person','Direction','Currency','Original amount','Payment amount','Remaining amount','Date','Due date','Note']];
+  (S.loans || []).forEach(loan => {
+    rows.push(['Loan', loan.person, loan.direction, loan.currency, (loan.amt / 100).toFixed(2), '', (loanRemaining(loan) / 100).toFixed(2), loan.date, loan.dueDate || '', loan.note || '']);
+    (loan.payments || []).forEach(payment => rows.push(['Payment', loan.person, loan.direction, loan.currency, '', (payment.amt / 100).toFixed(2), '', payment.date, '', payment.note || '']));
+  });
+  dl('\ufeff' + rows.map(row => row.map(quote).join(',')).join('\n'), 'expenseo-people-loans-' + TD + '.csv');
+}
+
+const NV=[['ov','Overview'],['add','Add'],['hist','History'],['mon','Monthly'],['yr','Yearly'],['life','Lifetime'],['sav','Savings'],['people','People & Loans'],['set','Settings']];
 function go(){const h=(location.hash.slice(1)||'ov');const p=pages[h]?h:'ov';$('#m').innerHTML=pages[p]();$('#nv').innerHTML=NV.map(n=>`<a href="#${n[0]}" class="${n[0]==p?'on':''}">${n[1]}</a>`).join('');}
 addEventListener('hashchange',()=>{if(location.hash!='#add'){ed=null;fm={t:'expense'}}go()});
-function submitTx(){const t=$('#ft').value,amt=P($('#fa').value),c=$('#fc').value,d=$('#fd').value;if(amt<=0)return alert('Enter an amount greater than zero.');if(!d)return alert('Select a date.');
+function submitTx(){const t=$('#ft').value,amt=P($('#fa').value),c=$('#fc').value,d=$('#fd').value;if(amt<=0)return alert('Enter a positive amount with up to 2 decimals.');if(!validDate(d))return alert('Select a valid date.');
 const old=ed?S.tx.find(z=>z.id==ed):null,cur=bal()-(old?eff(old):0),goal=t[0]=='s'?S.goals.find(g=>g.name==c):null;if(t[0]=='s'&&!goal)return alert('Create a savings goal first.');
 const x={id:old?old.id:uid(),type:t,amt,date:d,desc:$('#fe').value,notes:$('#fn').value,cat:t[0]=='s'?'':c};if(goal)x.goal=goal.id;
 const ne=eff(x);if(cur+ne<0&&!confirm(`This leaves the wallet at -${f(-(cur+ne))} SAR (available: ${f(cur)}). Proceed anyway?`))return;
@@ -100,22 +308,44 @@ if(old)Object.assign(old,x);else S.tx.push(x);ed=null;fm={t:'expense'};save();lo
 function editTx(id){const t=S.tx.find(z=>z.id==id);ed=id;fm={t:t.type};fm.loaded=0;if(t.type[0]=='s')fm.goalName=(S.goals.find(g=>g.id==t.goal)||{}).name;location.hash='#add';go()}
 function delTx(id){if(confirm('Delete this transaction? Balances and reports will be recalculated.')){S.tx=S.tx.filter(t=>t.id!=id);save();go()}}
 function nlp(){const s=$('#nl').value,a=s.match(/(\d+(?:[.,]\d+)?)/);if(!a)return $('#nlm').textContent='No amount found.';
-const l=s.toLowerCase(),isI=/receiv|got|earn|salary|bonus|overtime|income|credited/.test(l);let d=TD;if(/yesterday/.test(l)){const x=new Date();x.setDate(x.getDate()-1);d=x.toISOString().slice(0,10)}const iso=l.match(/\d{4}-\d{2}-\d{2}/);if(iso)d=iso[0];
+const l=s.toLowerCase(),isI=/receiv|got|earn|salary|bonus|overtime|income|credited/.test(l);let d=TD;if(/yesterday/.test(l)){const x=new Date();x.setDate(x.getDate()-1);d=localDay(x)}const iso=l.match(/\d{4}-\d{2}-\d{2}/);if(iso)d=iso[0];
 const mp=isI?[[/salary/,'Monthly Salary'],[/bonus/,'Bonus'],[/overtime/,'Overtime'],[/extra/,'Extra Income']]:[[/grocer|food|restaurant|lunch|dinner/,'Food & Groceries'],[/rent/,'Rent'],[/electric|water|utilit/,'Electricity & Water'],[/fuel|taxi|uber|transport|bus|petrol/,'Transportation'],[/mobile|internet|phone|data/,'Mobile & Internet'],[/shop|cloth/,'Shopping'],[/doctor|medic|pharm|health/,'Healthcare'],[/movie|game|entertain/,'Entertainment'],[/school|course|educat/,'Education'],[/travel|flight|ticket/,'Travel'],[/subscri|netflix/,'Subscriptions'],[/loan|debt|installment/,'Debt & Loan Payments'],[/family|home|support/,'Family Support']];
 const c=(mp.find(x=>x[0].test(l))||[0,isI?'Other Income':'Other Expenses'])[1];fm={t:isI?'income':'expense',amt:a[1].replace(',','.'),cat:c,date:d,desc:s.replace(/\s+/g,' ').trim()};go();$('#nlm').textContent='Interpreted below. Check the fields, then press Submit to save.';$('#nlm').scrollIntoView()}
-function setTarget(){const v=prompt('Monthly savings target (SAR)',S.target/100);if(v!==null){S.target=P(v);save();go()}}
-function newGoal(){const n=prompt('Goal name');if(!n)return;const t=P(prompt('Target amount (SAR)','1000'));S.goals.push({id:uid(),name:n,target:t});save();go()}
+function setTarget(){const v=prompt('Monthly savings target (SAR)',S.target/100);if(v!==null){if(!/^\d+(\.\d{1,2})?$/.test(v)||Number(v)>10000000000)return alert('Enter a valid nonnegative target.');S.target=P(v);save();go()}}
+function newGoal(){const n=prompt('Goal name');if(!n)return;const t=P(prompt('Target amount (SAR)','1000'));S.goals.push({id:uid(),name:n.trim(),target:t});save();go()}
 function xfer(id,type){const g=S.goals.find(x=>x.id==id),a=P(prompt(type=='sin'?'Amount to add to '+g.name:'Amount to withdraw'));if(a<=0)return;
 if(type=='sin'&&a>bal()&&!confirm('Exceeds wallet balance. Proceed anyway?'))return;if(type=='sout'&&a>gb(id)&&!confirm('Exceeds goal balance. Proceed anyway?'))return;
 S.tx.push({id:uid(),type,amt:a,date:TD,desc:(type=='sin'?'To ':'From ')+g.name,notes:'',cat:'',goal:id});save();go()}
-function delGoal(id){if(gb(id)!=0)return alert('Withdraw the goal balance first.');if(confirm('Delete this goal?')){S.goals=S.goals.filter(g=>g.id!=id);save();go()}}
-function addCat(k){const n=prompt('Category name');if(n&&!S[k].includes(n)){S[k].push(n);save();go()}}
-function renCat(k,i){const o=S[k][i],n=prompt('New name',o);if(!n||n==o||S[k].includes(n))return;S[k][i]=n;S.tx.forEach(t=>{if(t.cat==o)t.cat=n});if(S.budgets[o]){S.budgets[n]=S.budgets[o];delete S.budgets[o]}save();go()}
+function delGoal(id){if(S.tx.some(t=>t.goal===id))return alert('This goal has transaction history and cannot be deleted.');if(confirm('Delete this goal?')){S.goals=S.goals.filter(g=>g.id!=id);save();go()}}
+function addCat(k){const n=prompt('Category name');if(n&&['__proto__','constructor','prototype'].includes(n))return alert('Reserved category name.');if(n&&!S[k].includes(n)){S[k].push(n);save();go()}}
+function renCat(k,i){const o=S[k][i],n=prompt('New name',o);if(!n||n==o||S[k].includes(n))return;if(['__proto__','constructor','prototype'].includes(n))return alert('Reserved category name.');S[k][i]=n;S.tx.forEach(t=>{if(t.cat==o&&t.type==(k==='inc'?'income':'expense'))t.cat=n});if(S.budgets[o]){S.budgets[n]=S.budgets[o];delete S.budgets[o]}save();go()}
 function delCat(k,i){if(confirm('Remove this category from the list? Past transactions keep their category name.')){S[k].splice(i,1);save();go()}}
 function rmDemo(){if(confirm('Remove all demo data? Your own transactions stay.')){const ids=new Set(S.tx.filter(t=>t.demo).map(t=>t.goal)),dem=S.tx.filter(t=>t.demo).map(t=>t.goal);S.tx=S.tx.filter(t=>!t.demo);S.goals=S.goals.filter(g=>!dem.includes(g.id)||gb(g.id));if(S.open==50000)S.open=0;S.target=0;S.demo=false;save();go()}}
+function csvSafe(v){const s=String(v??'');return /^[\s]*[=+@-]/.test(s)?"'"+s:s;}
+async function recoverPrevious(){try{
+ if(!db||!storageReady)throw Error('Local storage is unavailable.');
+ const old=await new Promise((r,j)=>{const tx=db.transaction('kv','readonly'),q=tx.objectStore('kv').get('previous');tx.oncomplete=()=>r(q.result);tx.onabort=()=>j(tx.error);});
+ if(!old)throw Error('No previous local save is available.');validateData(old);
+ if(!await dlg('Replace current data with the previous local save? Export a backup first.',{ok:'Recover'}))return;
+ S={...S,...old,loans:old.loans||[]};if(await save()){applyTheme();go();alert('Previous local save restored.');}else go();
+ }catch(e){alert('Recovery failed: '+e.message);}}
 async function dl(data,name){try{const blob=data instanceof Blob?data:new Blob([data],{type:name.endsWith('.json')?'application/json;charset=utf-8':'text/csv;charset=utf-8'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1500)}catch(e){alert('Download failed. Please try again.')}}
-function csv(l,n){const q=v=>'"'+String(v??'').replace(/"/g,'""')+'"';dl('\ufeffDate,Type,Category,Description,Notes,Amount SAR\n'+l.map(t=>[t.date,t.type,t.cat,t.desc,t.notes,(eff(t)/100).toFixed(2)].map(q).join(',')).join('\n'),n)}
-function imp(el,merge){const r=new FileReader();r.onload=async()=>{try{const d=JSON.parse(r.result);if(!Array.isArray(d.tx))throw 0;if(!merge){if(!await dlg('Replace ALL current data with this backup?',{ok:'Replace'}))return;S=Object.assign(S,d)}else{const k=t=>[t.date,t.type,t.amt,t.cat,t.desc].join('|'),ids=new Set(S.tx.map(t=>t.id)),ks=new Set(S.tx.map(k));let n=0;d.tx.forEach(t=>{if(!ids.has(t.id)&&!ks.has(k(t))){S.tx.push(t);n++}});(d.goals||[]).forEach(g=>{if(!S.goals.find(x=>x.id==g.id))S.goals.push(g)});['inc','exp'].forEach(c=>(d[c]||[]).forEach(x=>{if(!S[c].includes(x))S[c].push(x)}));alert(n+' new transactions imported, duplicates skipped.')}save();applyTheme();go()}catch(e){alert('Invalid backup file.')}};r.readAsText(el.files[0])}
+function csv(l,n){const q=v=>'"'+csvSafe(v).replace(/"/g,'""')+'"';dl('\ufeffDate,Type,Category,Description,Notes,Amount SAR\n'+l.map(t=>[t.date,t.type,t.cat,t.desc,t.notes,(eff(t)/100).toFixed(2)].map(q).join(',')).join('\n'),n)}
+function mergeBackup(current,incoming){
+ const out=JSON.parse(JSON.stringify(current));
+ const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+ for(const key of ['goals','tx','loans']){
+  out[key] ||= [];const map=new Map(out[key].map(x=>[x.id,x]));
+  for(const item of incoming[key]||[]){if(map.has(item.id)){if(!same(map.get(item.id),item))throw Error('Conflicting '+key+' record '+item.id+'. No data imported. Use a full restore only after backing up both versions.');}else{out[key].push(item);map.set(item.id,item);}}
+ }
+ for(const key of ['inc','exp'])for(const item of incoming[key])if(!out[key].includes(item))out[key].push(item);
+ return validateData(out);
+}
+async function imp(el,merge){try{const file=el.files&&el.files[0];if(!file)return;const d=validateData(JSON.parse(await file.text()));
+ if(merge){const next=mergeBackup(S,d);if(!await dlg('Merge this backup? Conflicting records will not be overwritten.',{ok:'Merge'}))return;S=next;}
+ else{if(!await dlg('Replace ALL current data with this backup? Create a backup first.',{ok:'Replace'}))return;S={...S,...d,loans:d.loans||[]};}
+ if(await save()){applyTheme();go();alert('Backup imported.');}else{go();}
+ }catch(e){alert('Import failed: '+e.message);}finally{el.value='';}}
 function tests(){const bk=JSON.stringify(S),ok=[],t=(n,c)=>ok.push((c?'PASS ':'FAIL ')+n);try{S={...JSON.parse(bk),open:0,tx:[],goals:[{id:'g',name:'G',target:1e5}]};const A=(ty,amt,d='2026-01-05',g)=>{const x={id:uid(),type:ty,amt,date:d,cat:'X',desc:'',notes:''};if(g)x.goal=g;S.tx.push(x);return x};
 A('income',200000);A('expense',30000);const r=A('expense',40000);A('expense',10000);A('expense',5000);t('balance 1150 SAR',bal()==115000);
 A('sin',50000,'2026-01-06','g');t('transfer: wallet -500, not an expense',bal()==65000&&ex()==85000&&sv()==50000);A('sout',10000,'2026-01-07','g');t('withdraw: wallet +100, savings 400',bal()==75000&&gb('g')==40000);
@@ -125,29 +355,29 @@ const b=JSON.parse(JSON.stringify(S));S.tx=[];S=Object.assign(S,b);t('backup/res
 function dlg(msg,o={}){return new Promise(r=>{const w=document.createElement('div');w.style.cssText='position:fixed;inset:0;background:#0009;display:flex;align-items:center;justify-content:center;z-index:99;padding:16px';w.innerHTML=`<div class=c style="max-width:380px;width:100%;margin:0"><p style="white-space:pre-line;margin-top:0">${e$(msg)}</p>${o.input?`<input id=dli value="${e$(o.val||'')}">`:''}<div class=r style="margin-top:12px"><button id=dlo>${o.ok||'OK'}</button>${o.cancel===0?'':'<button class=s id=dlc>Cancel</button>'}</div></div>`;document.body.appendChild(w);const i=w.querySelector('#dli');i&&i.focus();const x=v=>{w.remove();r(v)};w.querySelector('#dlo').onclick=()=>x(o.input?i.value:true);const c=w.querySelector('#dlc');if(c)c.onclick=()=>x(o.input?null:false)})}
 const prompt2=(m,v)=>dlg(m,{input:1,val:v});
 window.alert=m=>{dlg(m,{cancel:0})};
-async function submitTx(){const t=$('#ft').value,amt=P($('#fa').value),c=$('#fc').value,d=$('#fd').value;if(amt<=0)return alert('Enter an amount greater than zero.');if(!d)return alert('Select a date.');
+async function submitTx(){const t=$('#ft').value,amt=P($('#fa').value),c=$('#fc').value,d=$('#fd').value;if(amt<=0)return alert('Enter a positive amount with up to 2 decimals.');if(!validDate(d))return alert('Select a valid date.');
 const old=ed?S.tx.find(z=>z.id==ed):null,cur=bal()-(old?eff(old):0),goal=t[0]=='s'?S.goals.find(g=>g.name==c):null;if(t[0]=='s'&&!goal)return alert('Create a savings goal first.');
 const x={id:old?old.id:uid(),type:t,amt,date:d,desc:$('#fe').value,notes:$('#fn').value,cat:t[0]=='s'?'':c};if(goal)x.goal=goal.id;
 const ne=eff(x);if(cur+ne<0&&!await dlg(`This leaves the wallet at -${f(-(cur+ne))} SAR (available: ${f(cur)}). Proceed anyway?`))return;
 if(t=='sout'&&gb(goal.id)-(old&&old.goal==goal.id&&old.type=='sout'?-old.amt:0)<amt&&!await dlg('This exceeds the goal balance. Proceed anyway?'))return;
 if(old)Object.assign(old,x);else S.tx.push(x);ed=null;fm={t:'expense'};save();location.hash='#hist';go()}
 async function delTx(id){if(await dlg('Delete this transaction? Balances and reports will be recalculated.',{ok:'Delete'})){S.tx=S.tx.filter(t=>t.id!=id);save();go()}}
-async function setTarget(){const v=await prompt2('Monthly savings target (SAR)',S.target/100);if(v!==null){S.target=P(v);save();go()}}
-async function newGoal(){const n=await prompt2('Goal name');if(!n)return;const t=P(await prompt2('Target amount (SAR)','1000'));S.goals.push({id:uid(),name:n,target:t});save();go()}
+async function setTarget(){const v=await prompt2('Monthly savings target (SAR)',S.target/100);if(v!==null){if(!/^\d+(\.\d{1,2})?$/.test(v)||Number(v)>10000000000)return alert('Enter a valid nonnegative target.');S.target=P(v);save();go()}}
+async function newGoal(){const n=await prompt2('Goal name');if(!n)return;const raw=await prompt2('Target amount (SAR)','1000');if(raw===null)return;const t=P(raw);if(t<=0)return alert('Enter a positive target with up to 2 decimal places.');if(S.goals.some(g=>g.name===n.trim()))return alert('A goal with this name already exists.');S.goals.push({id:uid(),name:n.trim(),target:t});save();go()}
 async function xfer(id,type){const g=S.goals.find(x=>x.id==id),a=P(await prompt2(type=='sin'?'Amount to add to '+g.name:'Amount to withdraw'));if(a<=0)return;
 if(type=='sin'&&a>bal()&&!await dlg('Exceeds wallet balance. Proceed anyway?'))return;if(type=='sout'&&a>gb(id)&&!await dlg('Exceeds goal balance. Proceed anyway?'))return;
 S.tx.push({id:uid(),type,amt:a,date:TD,desc:(type=='sin'?'To ':'From ')+g.name,notes:'',cat:'',goal:id});save();go()}
-async function delGoal(id){if(gb(id)!=0)return alert('Withdraw the goal balance first.');if(await dlg('Delete this goal?',{ok:'Delete'})){S.goals=S.goals.filter(g=>g.id!=id);save();go()}}
-async function addCat(k){const n=await prompt2('Category name');if(n&&!S[k].includes(n)){S[k].push(n);save();go()}}
-async function renCat(k,i){const o=S[k][i],n=await prompt2('New name',o);if(!n||n==o||S[k].includes(n))return;S[k][i]=n;S.tx.forEach(t=>{if(t.cat==o)t.cat=n});if(S.budgets[o]){S.budgets[n]=S.budgets[o];delete S.budgets[o]}save();go()}
+async function delGoal(id){if(S.tx.some(t=>t.goal===id))return alert('This goal has transaction history and cannot be deleted.');if(await dlg('Delete this goal?',{ok:'Delete'})){S.goals=S.goals.filter(g=>g.id!=id);save();go()}}
+async function addCat(k){const n=await prompt2('Category name');if(n&&['__proto__','constructor','prototype'].includes(n))return alert('Reserved category name.');if(n&&!S[k].includes(n)){S[k].push(n);save();go()}}
+async function renCat(k,i){const o=S[k][i],n=await prompt2('New name',o);if(!n||n==o||S[k].includes(n))return;if(['__proto__','constructor','prototype'].includes(n))return alert('Reserved category name.');S[k][i]=n;S.tx.forEach(t=>{if(t.cat==o&&t.type==(k==='inc'?'income':'expense'))t.cat=n});if(S.budgets[o]){S.budgets[n]=S.budgets[o];delete S.budgets[o]}save();go()}
 async function delCat(k,i){if(await dlg('Remove this category from the list? Past transactions keep their category name.',{ok:'Remove'})){S[k].splice(i,1);save();go()}}
 async function rmDemo(){if(await dlg('Remove all demo data? Your own transactions stay.',{ok:'Remove'})){const dem=S.tx.filter(t=>t.demo).map(t=>t.goal);S.tx=S.tx.filter(t=>!t.demo);S.goals=S.goals.filter(g=>!dem.includes(g.id)||gb(g.id));if(S.open==50000)S.open=0;S.target=0;S.demo=false;save();go()}}
 
 function passDialog(title){return new Promise(resolve=>{const w=document.createElement('div');w.style.cssText='position:fixed;inset:0;background:#0009;display:flex;align-items:center;justify-content:center;z-index:120;padding:16px';w.innerHTML=`<div class=c style="max-width:380px;width:100%;margin:0"><b>${e$(title)}</b><label>Backup password</label><input id=pp type=password autocomplete=new-password placeholder="Use a strong password"><div class=r style="margin-top:12px"><button id=ppo>Continue</button><button class=s id=ppc>Cancel</button></div></div>`;document.body.appendChild(w);w.querySelector('#pp').focus();w.querySelector('#ppo').onclick=()=>{const v=w.querySelector('#pp').value;w.remove();resolve(v||null)};w.querySelector('#ppc').onclick=()=>{w.remove();resolve(null)}})}
 async function deriveBackupKey(password,salt){const enc=new TextEncoder(),base=await crypto.subtle.importKey('raw',enc.encode(password),'PBKDF2',false,['deriveKey']);return crypto.subtle.deriveKey({name:'PBKDF2',salt,iterations:250000,hash:'SHA-256'},base,{name:'AES-GCM',length:256},false,['encrypt','decrypt'])}
 async function encryptedBackup(){try{if(!crypto.subtle)throw Error('Secure encryption is unavailable. Open this app from its secure HTTPS address.');const p=await passDialog('Create encrypted backup');if(!p)return;if(p.length<8)return alert('Please use at least 8 characters.');const salt=crypto.getRandomValues(new Uint8Array(16)),iv=crypto.getRandomValues(new Uint8Array(12)),key=await deriveBackupKey(p,salt),plain=new TextEncoder().encode(JSON.stringify(S));const cipher=await crypto.subtle.encrypt({name:'AES-GCM',iv},key,plain);const b={format:'personal-expense-encrypted-backup',version:1,salt:Array.from(salt),iv:Array.from(iv),data:Array.from(new Uint8Array(cipher))};await dl(JSON.stringify(b),`personal-expense-private-backup-${TD}.pexpense`);alert('Encrypted backup created. Save it somewhere safe, such as your private Google Drive.')}catch(e){alert('Backup failed: '+e.message)}}
-async function restoreEncrypted(el){try{const file=el.files&&el.files[0];if(!file)return;if(!crypto.subtle)throw Error('Secure encryption is unavailable. Open this app from its secure HTTPS address.');const b=JSON.parse(await file.text());if(b.format!=='personal-expense-encrypted-backup'||b.version!==1)throw Error('This is not a supported encrypted backup.');const p=await passDialog('Restore encrypted backup');if(!p)return;const key=await deriveBackupKey(p,new Uint8Array(b.salt));let plain;try{plain=await crypto.subtle.decrypt({name:'AES-GCM',iv:new Uint8Array(b.iv)},key,new Uint8Array(b.data))}catch(_){throw Error('Wrong password or damaged backup file.')}const d=JSON.parse(new TextDecoder().decode(plain));if(!Array.isArray(d.tx))throw Error('Backup data is invalid.');if(!await dlg('Restore this backup? It will replace the data currently on this phone.',{ok:'Restore'}))return;S=Object.assign(S,d);save();applyTheme();go();alert('Your private backup has been restored.')}catch(e){alert('Restore failed: '+e.message)}finally{el.value=''}}
+async function restoreEncrypted(el){try{const file=el.files&&el.files[0];if(!file)return;if(!crypto.subtle)throw Error('Secure encryption is unavailable. Open this app from its secure HTTPS address.');const b=JSON.parse(await file.text());if(b.format!=='personal-expense-encrypted-backup'||b.version!==1)throw Error('This is not a supported encrypted backup.');const p=await passDialog('Restore encrypted backup');if(!p)return;const key=await deriveBackupKey(p,new Uint8Array(b.salt));let plain;try{plain=await crypto.subtle.decrypt({name:'AES-GCM',iv:new Uint8Array(b.iv)},key,new Uint8Array(b.data))}catch(_){throw Error('Wrong password or damaged backup file.')}const d=JSON.parse(new TextDecoder().decode(plain));validateData(d);if(!await dlg('Restore this backup? It will replace the data currently on this phone.',{ok:'Restore'}))return;S=Object.assign(S,d);save();applyTheme();go();alert('Your private backup has been restored.')}catch(e){alert('Restore failed: '+e.message)}finally{el.value=''}}
 
 if('serviceWorker' in navigator){window.addEventListener('load',()=>navigator.serviceWorker.register('./sw.js').catch(()=>{}))};
-load().then(()=>{applyTheme();if(!location.hash)location.hash='#ov';go();save()});
+load().then(()=>{applyTheme();if(!location.hash)location.hash='#ov';go()});
 </script></body></html>
